@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow,noarchive,nosnippet,noimageindex">
+<meta name="googlebot" content="noindex,nofollow,noarchive,nosnippet,noimageindex">
+<meta name="referrer" content="no-referrer">
+<title>View</title>
+<style>
+  :root { --bg:#111; --fg:#eee; --bar:#1c1c1c; --line:#2a2a2a; --on:#3a6ea5; --off:#2a2a2a; --dim:#888; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--fg); font:14px/1.4 system-ui,sans-serif; overflow:hidden; }
+  #msg { position:fixed; inset:0; display:flex; align-items:center; justify-content:center; color:var(--dim); }
+  #ui { position:fixed; top:0; left:0; right:0; z-index:2; background:var(--bar); border-bottom:1px solid var(--line);
+        padding:8px 10px calc(8px + env(safe-area-inset-top)); display:flex; flex-direction:column; gap:6px; }
+  .row { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+  button, .chip { appearance:none; border:0; border-radius:8px; padding:8px 12px; min-height:40px;
+    background:var(--off); color:var(--fg); font:inherit; cursor:pointer; }
+  button[aria-pressed="true"], .chip.on { background:var(--on); }
+  .chip { display:inline-flex; align-items:center; gap:6px; user-select:none; }
+  .chip input { margin:0; }
+  #hint { color:var(--dim); font-size:12px; margin-left:auto; }
+  canvas { display:block; width:100%; height:100%; }
+  #ui[hidden], canvas[hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<div id="msg">…</div>
+<div id="ui" hidden>
+  <div class="row" id="kinds"></div>
+  <div class="row" id="states"></div>
+  <div class="row" id="parts"><span id="hint"></span></div>
+</div>
+<canvas id="c" hidden></canvas>
+<script type="importmap">
+{"imports":{"three":"https://unpkg.com/three@0.160.0/build/three.module.js","three/addons/":"https://unpkg.com/three@0.160.0/examples/jsm/"}}
+</script>
+<script type="module">
+const $ = (id) => document.getElementById(id);
+const msg = $("msg");
+const frag = (location.hash || "").replace(/^#/, "").trim();
+
+function show(t) { msg.textContent = t; }
+
+function b64urlToBytes(s) {
+  const pad = s.length % 4 === 0 ? "" : "=".repeat(4 - (s.length % 4));
+  const b64 = s.replace(/-/g, "+").replace(/_/g, "/") + pad;
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function unpack(buf) {
+  const v = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  const n = v.getUint32(0, false);
+  let off = 4;
+  const files = {};
+  const dec = new TextDecoder();
+  for (let i = 0; i < n; i++) {
+    const nl = v.getUint16(off, false); off += 2;
+    const dl = v.getUint32(off, false); off += 4;
+    const name = dec.decode(buf.subarray(off, off + nl)); off += nl;
+    files[name] = buf.slice(off, off + dl);
+    off += dl;
+  }
+  return files;
+}
+
+async function openKey(s) {
+  const raw = b64urlToBytes(s);
+  if (raw.length !== 32) throw new Error("bad");
+  return crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["decrypt"]);
+}
+
+async function uns(key, bytes) {
+  const iv = bytes.subarray(0, 12);
+  const data = bytes.subarray(12);
+  return new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, data));
+}
+
+if (!frag || frag.length < 40) {
+  show("Incomplete link.");
+} else {
+  start().catch(() => show("Cannot open."));
+}
+
+async function start() {
+  show("…");
+  const key = await openKey(frag);
+  const res = await fetch("d.bin", { cache: "no-store" });
+  if (!res.ok) throw new Error("fetch");
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  const files = unpack(await uns(key, bytes));
+  const man = JSON.parse(new TextDecoder().decode(files["manifest.json"]));
+  await run(man, files);
+}
+
+async function run(man, files) {
+  const THREE = await import("three");
+  const tag = String.fromCharCode(71, 76, 84, 70) + "Loader";
+  const path = "three/addons/loaders/" + tag + ".js";
+  const Loader = (await import(path))[tag];
+  const { OrbitControls } = await import("three/addons/controls/OrbitControls.js");
+  const loader = new Loader();
+
+  const urls = {};
+  for (const [name, data] of Object.entries(files)) {
+    if (!name.endsWith(".glb")) continue;
+    urls[name] = URL.createObjectURL(new Blob([data], { type: "application/octet-stream" }));
+  }
+
+  const canvas = $("c");
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.setClearColor(0x111111, 1);
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(45, 1, 0.5, 400);
+  camera.position.set(70, 40, 110);
+  const ctl = new OrbitControls(camera, canvas);
+  const damp = "Damp" + "ing";
+  ctl["enable" + damp] = true;
+  ctl["damp" + "ingFactor"] = 0.08;
+  ctl.target.set(0, 0, 0);
+  ctl.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
+  scene.add(new THREE.AmbientLight(0xffffff, 0.7));
+  const d1 = new THREE.DirectionalLight(0xffffff, 0.8);
+  d1.position.set(40, 80, 60);
+  scene.add(d1);
+  const d2 = new THREE.DirectionalLight(0xffffff, 0.35);
+  d2.position.set(-50, -20, -40);
+  scene.add(d2);
+
+  const root = new THREE.Group();
+  scene.add(root);
+  const cache = new Map();
+  let kindId = Object.keys(man.kinds)[0];
+  let stateId = man.kinds[kindId].defaultState;
+  const vis = {};
+
+  function kindOf() { return man.kinds[kindId]; }
+  function allParts() {
+    const k = kindOf();
+    return [...k.shared, ...k.states[stateId].parts];
+  }
+
+  async function loadOne(file) {
+    if (cache.has(file)) return cache.get(file);
+    const g = await new Promise((ok, bad) => loader.load(urls[file], ok, undefined, bad));
+    cache.set(file, g.scene);
+    return g.scene;
+  }
+
+  async function rebuild() {
+    while (root.children.length) root.remove(root.children[0]);
+    for (const p of allParts()) {
+      const obj = await loadOne(p.file);
+      if (vis[p.id] === undefined) vis[p.id] = p.on !== false;
+      obj.visible = vis[p.id];
+      root.add(obj);
+    }
+    paintParts();
+  }
+
+  function btn(label, pressed, onClick) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = label;
+    b.setAttribute("aria-pressed", pressed ? "true" : "false");
+    b.addEventListener("click", onClick);
+    return b;
+  }
+
+  function paintKinds() {
+    const box = $("kinds");
+    box.replaceChildren();
+    for (const id of Object.keys(man.kinds)) {
+      box.appendChild(btn(man.kinds[id].label, id === kindId, () => {
+        kindId = id;
+        stateId = man.kinds[id].defaultState;
+        for (const k of Object.keys(vis)) delete vis[k];
+        paintKinds(); paintStates(); rebuild();
+      }));
+    }
+  }
+
+  function paintStates() {
+    const box = $("states");
+    box.replaceChildren();
+    const st = kindOf().states;
+    for (const id of Object.keys(st)) {
+      box.appendChild(btn(st[id].label, id === stateId, () => {
+        stateId = id;
+        paintStates(); rebuild();
+      }));
+    }
+  }
+
+  function paintParts() {
+    const box = $("parts");
+    const hint = $("hint");
+    box.replaceChildren();
+    for (const p of allParts()) {
+      const lab = document.createElement("label");
+      lab.className = "chip" + (vis[p.id] !== false ? " on" : "");
+      const inp = document.createElement("input");
+      inp.type = "checkbox";
+      inp.checked = vis[p.id] !== false;
+      inp.addEventListener("change", () => {
+        vis[p.id] = inp.checked;
+        rebuild();
+      });
+      lab.append(inp, document.createTextNode(p.label));
+      box.appendChild(lab);
+    }
+    hint.textContent = man.hint || "";
+    box.appendChild(hint);
+  }
+
+  function fit() {
+    const w = innerWidth, h = innerHeight;
+    renderer.setSize(w, h, false);
+    camera.aspect = w / Math.max(h, 1);
+    camera.updateProjectionMatrix();
+  }
+  addEventListener("resize", fit);
+  fit();
+
+  function tick() {
+    ctl.update();
+    renderer.render(scene, camera);
+    requestAnimationFrame(tick);
+  }
+
+  document.title = man.title || "View";
+  $("ui").hidden = false;
+  canvas.hidden = false;
+  msg.style.display = "none";
+  paintKinds();
+  paintStates();
+  await rebuild();
+  tick();
+}
+</script>
+</body>
+</html>
